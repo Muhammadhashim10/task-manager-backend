@@ -1,0 +1,16 @@
+
+node_modules/
+
+.env
+.env.*
+!.env.example
+
+*.log
+npm-debug.log*
+coverage/
+
+*.pem
+*.key
+
+.DS_Store
+Thumbs.db
