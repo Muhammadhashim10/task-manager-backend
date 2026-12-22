@@ -1,19 +1,15 @@
-import pool from "../config/db.js";
+import { getContainers } from "../config/db.js";
 
 export const getActivity = async (req, res, next) => {
   try {
-    const result = await pool.query(
-      `SELECT id, action, created_at
-       FROM activity_logs
-       WHERE user_id = $1
-       ORDER BY created_at DESC, id DESC`,
-      [req.user.id]
-    );
+    const { resource: user } = await getContainers()
+      .users.item(req.user.id, req.user.id)
+      .read();
 
-    res.status(200).json({
-      activities: result.rows,
+    return res.status(200).json({
+      activities: user?.activities || [],
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };

@@ -1,6 +1,6 @@
-import pool from "../config/db.js";
+import { getContainers } from "../config/db.js";
 import { logActivity } from "../utils/activityLogger.js";
-import { withTransaction } from "../utils/withTransaction.js";
+import { createDocumentId } from "../utils/identity.js";
 import { isObjectBody, isValidUUID } from "../utils/validation.js";
 
 const priorities = new Set(["Low", "Medium", "High"]);
@@ -20,7 +20,6 @@ const isValidDate = (value) => {
   if (value === null || value === "") {
     return true;
   }
-
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false;
   }
@@ -32,11 +31,49 @@ const isValidDate = (value) => {
   );
 };
 
+const readTask = async (id, userId) => {
+  try {
+    const { resource } = await getContainers().tasks.item(id, userId).read();
+    return resource;
+  } catch (error) {
+    if (error.statusCode === 404) {
+      return null;
+    }
+    throw error;
+  }
+};
+
+const readProject = async (id, userId) => {
+  try {
+    const { resource } = await getContainers().projects.item(id, userId).read();
+    return resource;
+  } catch (error) {
+    if (error.statusCode === 404) {
+      return null;
+    }
+    throw error;
+  }
+};
+
+const withProjectName = async (task, userId) => {
+  const project = await readProject(task.project_id, userId);
+  return { ...task, project_name: project?.name || null };
+};
+
+const sortTasks = (tasks) =>
+  tasks.sort((a, b) => {
+    if (a.due_date && b.due_date && a.due_date !== b.due_date) {
+      return a.due_date.localeCompare(b.due_date);
+    }
+    if (a.due_date && !b.due_date) return -1;
+    if (!a.due_date && b.due_date) return 1;
+    return b.created_at.localeCompare(a.created_at);
+  });
+
 export const getTasks = async (req, res, next) => {
   try {
-    const { search } = req.query;
+    const { search, status, priority } = req.query;
     const projectId = getField(req.query, "project_id", "projectId");
-    const { status, priority } = req.query;
 
     if (
       search !== undefined &&
@@ -46,59 +83,78 @@ export const getTasks = async (req, res, next) => {
         message: "Search must be a string of at most 200 characters",
       });
     }
-
     if (projectId !== undefined && !isValidUUID(projectId)) {
-      return res.status(400).json({
-        message: "Invalid project ID",
-      });
+      return res.status(400).json({ message: "Invalid project ID" });
     }
-
     if (status !== undefined && !statuses.has(status)) {
-      return res.status(400).json({
-        message: "Invalid task status",
-      });
+      return res.status(400).json({ message: "Invalid task status" });
     }
-
     if (priority !== undefined && !priorities.has(priority)) {
-      return res.status(400).json({
-        message: "Invalid task priority",
-      });
+      return res.status(400).json({ message: "Invalid task priority" });
     }
 
-    const values = [req.user.id];
-    const filters = ["p.user_id = $1"];
-
+    const filters = ["c.userId = @userId"];
+    const parameters = [{ name: "@userId", value: req.user.id }];
     if (search) {
-      values.push(`%${search}%`);
-      filters.push(`t.title ILIKE $${values.length}`);
+      filters.push("CONTAINS(c.title, @search, true)");
+      parameters.push({ name: "@search", value: search });
     }
     if (projectId !== undefined) {
-      values.push(projectId);
-      filters.push(`t.project_id = $${values.length}`);
+      filters.push("c.project_id = @projectId");
+      parameters.push({ name: "@projectId", value: projectId });
     }
     if (status !== undefined) {
-      values.push(status);
-      filters.push(`t.status = $${values.length}`);
+      filters.push("c.status = @status");
+      parameters.push({ name: "@status", value: status });
     }
     if (priority !== undefined) {
-      values.push(priority);
-      filters.push(`t.priority = $${values.length}`);
+      filters.push("c.priority = @priority");
+      parameters.push({ name: "@priority", value: priority });
     }
 
-    const result = await pool.query(
-      `SELECT t.*, p.name AS project_name
-       FROM tasks t
-       JOIN projects p ON p.id = t.project_id
-       WHERE ${filters.join(" AND ")}
-       ORDER BY t.due_date ASC NULLS LAST, t.created_at DESC`,
-      values
+    const { resources } = await getContainers().tasks.items
+      .query({
+        query: `SELECT * FROM c WHERE ${filters.join(" AND ")}`,
+        parameters,
+      }, { partitionKey: req.user.id })
+      .fetchAll();
+    const { resources: projects } = await getContainers().projects.items
+      .query({
+        query: "SELECT c.id, c.name FROM c WHERE c.userId = @userId",
+        parameters: [{ name: "@userId", value: req.user.id }],
+      }, { partitionKey: req.user.id })
+      .fetchAll();
+    const projectNames = new Map(
+      projects.map((project) => [project.id, project.name])
     );
+    const tasks = resources.map((task) => ({
+      ...task,
+      project_name: projectNames.get(task.project_id) || null,
+    }));
 
-    res.status(200).json({
-      tasks: result.rows,
+    return res.status(200).json({ tasks: sortTasks(tasks) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getTask = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUUID(id)) {
+      return res.status(400).json({ message: "Invalid task ID" });
+    }
+
+    const task = await readTask(id, req.user.id);
+    if (!task) {
+      return res.status(404).json({ message: "Task not found" });
+    }
+
+    return res.status(200).json({
+      task: await withProjectName(task, req.user.id),
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -122,33 +178,23 @@ export const createTask = async (req, res, next) => {
         : requestedDueDate;
 
     if (!isValidUUID(projectId)) {
-      return res.status(400).json({
-        message: "Valid project ID is required",
-      });
+      return res.status(400).json({ message: "Valid project ID is required" });
     }
     if (
       typeof title !== "string" ||
       !title.trim() ||
       title.trim().length > 200
     ) {
-      return res.status(400).json({
-        message: "Valid task title is required",
-      });
+      return res.status(400).json({ message: "Valid task title is required" });
     }
     if (typeof description !== "string") {
-      return res.status(400).json({
-        message: "Invalid task description",
-      });
+      return res.status(400).json({ message: "Invalid task description" });
     }
     if (!priorities.has(priority)) {
-      return res.status(400).json({
-        message: "Invalid task priority",
-      });
+      return res.status(400).json({ message: "Invalid task priority" });
     }
     if (!statuses.has(status)) {
-      return res.status(400).json({
-        message: "Invalid task status",
-      });
+      return res.status(400).json({ message: "Invalid task status" });
     }
     if (!isValidDate(dueDate)) {
       return res.status(400).json({
@@ -156,54 +202,31 @@ export const createTask = async (req, res, next) => {
       });
     }
 
-    const task = await withTransaction(async (client) => {
-      const project = await client.query(
-        `SELECT id FROM projects
-         WHERE id = $1 AND user_id = $2
-         FOR KEY SHARE`,
-        [projectId, req.user.id]
-      );
-
-      if (project.rows.length === 0) {
-        return null;
-      }
-
-      const result = await client.query(
-        `INSERT INTO tasks
-           (project_id, title, description, priority, status, due_date)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING *`,
-        [
-          projectId,
-          title.trim(),
-          description.trim(),
-          priority,
-          status,
-          dueDate,
-        ]
-      );
-      const createdTask = result.rows[0];
-
-      await logActivity(
-        req.user.id,
-        `Task created: ${createdTask.title}`,
-        client
-      );
-      return createdTask;
-    });
-
-    if (!task) {
-      return res.status(404).json({
-        message: "Project not found",
-      });
+    const project = await readProject(projectId, req.user.id);
+    if (!project) {
+      return res.status(404).json({ message: "Project not found" });
     }
 
-    res.status(201).json({
+    const task = {
+      id: createDocumentId(),
+      userId: req.user.id,
+      project_id: projectId,
+      title: title.trim(),
+      description: description.trim(),
+      priority,
+      status,
+      due_date: dueDate,
+      created_at: new Date().toISOString(),
+    };
+    await getContainers().tasks.items.create(task);
+    await logActivity(req.user.id, `Task created: ${task.title}`);
+
+    return res.status(201).json({
       message: "Task created successfully",
-      task,
+      task: { ...task, project_name: project.name },
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -211,11 +234,8 @@ export const updateTask = async (req, res, next) => {
   try {
     const { id } = req.params;
     const body = req.body;
-
     if (!isValidUUID(id)) {
-      return res.status(400).json({
-        message: "Invalid task ID",
-      });
+      return res.status(400).json({ message: "Invalid task ID" });
     }
     if (!isObjectBody(body)) {
       return res.status(400).json({
@@ -244,14 +264,8 @@ export const updateTask = async (req, res, next) => {
         message: "At least one task field must be provided",
       });
     }
-
-    if (
-      hasProjectId &&
-      !isValidUUID(requestedProjectId)
-    ) {
-      return res.status(400).json({
-        message: "Invalid project ID",
-      });
+    if (hasProjectId && !isValidUUID(requestedProjectId)) {
+      return res.status(400).json({ message: "Invalid project ID" });
     }
     if (
       hasTitle &&
@@ -259,24 +273,16 @@ export const updateTask = async (req, res, next) => {
         !body.title.trim() ||
         body.title.trim().length > 200)
     ) {
-      return res.status(400).json({
-        message: "Valid task title is required",
-      });
+      return res.status(400).json({ message: "Valid task title is required" });
     }
     if (hasDescription && typeof body.description !== "string") {
-      return res.status(400).json({
-        message: "Invalid task description",
-      });
+      return res.status(400).json({ message: "Invalid task description" });
     }
     if (hasPriority && !priorities.has(body.priority)) {
-      return res.status(400).json({
-        message: "Invalid task priority",
-      });
+      return res.status(400).json({ message: "Invalid task priority" });
     }
     if (hasStatus && !statuses.has(body.status)) {
-      return res.status(400).json({
-        message: "Invalid task status",
-      });
+      return res.status(400).json({ message: "Invalid task status" });
     }
     if (hasDueDate && !isValidDate(requestedDueDate)) {
       return res.status(400).json({
@@ -284,85 +290,38 @@ export const updateTask = async (req, res, next) => {
       });
     }
 
-    const outcome = await withTransaction(async (client) => {
-      const existingResult = await client.query(
-        `SELECT t.*
-         FROM tasks t
-         JOIN projects p ON p.id = t.project_id
-         WHERE t.id = $1 AND p.user_id = $2
-         FOR UPDATE OF t`,
-        [id, req.user.id]
-      );
+    const existing = await readTask(id, req.user.id);
+    if (!existing) {
+      return res.status(404).json({ message: "Task not found" });
+    }
+    const projectId = hasProjectId ? requestedProjectId : existing.project_id;
+    const project = await readProject(projectId, req.user.id);
+    if (!project) {
+      return res.status(404).json({ message: "Project not found" });
+    }
 
-      if (existingResult.rows.length === 0) {
-        return { error: "task" };
-      }
-
-      const existingTask = existingResult.rows[0];
-      const projectId = hasProjectId
-        ? requestedProjectId
-        : existingTask.project_id;
-      const projectResult = await client.query(
-        `SELECT id FROM projects
-         WHERE id = $1 AND user_id = $2
-         FOR KEY SHARE`,
-        [projectId, req.user.id]
-      );
-
-      if (projectResult.rows.length === 0) {
-        return { error: "project" };
-      }
-
-      const dueDate = hasDueDate
+    const task = {
+      ...existing,
+      project_id: projectId,
+      title: hasTitle ? body.title.trim() : existing.title,
+      description: hasDescription
+        ? body.description.trim()
+        : existing.description,
+      priority: hasPriority ? body.priority : existing.priority,
+      status: hasStatus ? body.status : existing.status,
+      due_date: hasDueDate
         ? requestedDueDate || null
-        : existingTask.due_date;
-      const result = await client.query(
-        `UPDATE tasks
-         SET project_id = $1,
-             title = $2,
-             description = $3,
-             priority = $4,
-             status = $5,
-             due_date = $6
-         WHERE id = $7
-         RETURNING *`,
-        [
-          projectId,
-          hasTitle ? body.title.trim() : existingTask.title,
-          hasDescription ? body.description.trim() : existingTask.description,
-          hasPriority ? body.priority : existingTask.priority,
-          hasStatus ? body.status : existingTask.status,
-          dueDate,
-          id,
-        ]
-      );
-      const updatedTask = result.rows[0];
+        : existing.due_date,
+    };
+    await getContainers().tasks.item(id, req.user.id).replace(task);
+    await logActivity(req.user.id, `Task updated: ${task.title}`);
 
-      await logActivity(
-        req.user.id,
-        `Task updated: ${updatedTask.title}`,
-        client
-      );
-      return { task: updatedTask };
-    });
-
-    if (outcome.error === "task") {
-      return res.status(404).json({
-        message: "Task not found",
-      });
-    }
-    if (outcome.error === "project") {
-      return res.status(404).json({
-        message: "Project not found",
-      });
-    }
-
-    res.status(200).json({
+    return res.status(200).json({
       message: "Task updated successfully",
-      task: outcome.task,
+      task: { ...task, project_name: project.name },
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -370,41 +329,19 @@ export const deleteTask = async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!isValidUUID(id)) {
-      return res.status(400).json({
-        message: "Invalid task ID",
-      });
+      return res.status(400).json({ message: "Invalid task ID" });
     }
 
-    const deletedTask = await withTransaction(async (client) => {
-      const result = await client.query(
-        `SELECT t.id, t.title
-         FROM tasks t
-         JOIN projects p ON p.id = t.project_id
-         WHERE t.id = $1 AND p.user_id = $2
-         FOR UPDATE OF t`,
-        [id, req.user.id]
-      );
-
-      if (result.rows.length === 0) {
-        return null;
-      }
-
-      const task = result.rows[0];
-      await client.query("DELETE FROM tasks WHERE id = $1", [id]);
-      await logActivity(req.user.id, `Task deleted: ${task.title}`, client);
-      return task;
-    });
-
-    if (!deletedTask) {
-      return res.status(404).json({
-        message: "Task not found",
-      });
+    const task = await readTask(id, req.user.id);
+    if (!task) {
+      return res.status(404).json({ message: "Task not found" });
     }
 
-    res.status(200).json({
-      message: "Task deleted successfully",
-    });
+    await getContainers().tasks.item(id, req.user.id).delete();
+    await logActivity(req.user.id, `Task deleted: ${task.title}`);
+
+    return res.status(200).json({ message: "Task deleted successfully" });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
