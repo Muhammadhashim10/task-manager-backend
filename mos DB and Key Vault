@@ -1,0 +1,17 @@
+ .env.example                      |  15 [32m+[m[31m-[m
+ .gitignore                        |   1 [32m+[m
+ config/db.js                      |  78 [32m++[m[31m---[m
+ controllers/activityController.js |  18 [32m+[m[31m-[m
+ controllers/authController.js     | 190 [32m++++[m[31m-------[m
+ controllers/projectController.js  | 216 [32m+++++[m[31m-------[m
+ controllers/taskController.js     | 387 [32m+++++++++[m[31m-------------[m
+ database/schema.sql               | 125 [31m-------[m
+ middleware/authMiddleware.js      |   3 [32m+[m[31m-[m
+ middleware/errorMiddleware.js     |  28 [32m+[m[31m-[m
+ package-lock.json                 | 680 [32m++++++++++++++++++++++++++++++[m[31m--------[m
+ package.json                      |   8 [32m+[m[31m-[m
+ routes/taskRoutes.js              |   2 [32m+[m
+ server.js                         | 134 [32m++++[m[31m----[m
+ utils/activityLogger.js           |  44 [32m++[m[31m-[m
+ utils/withTransaction.js          |  32 [31m--[m
+ 16 files changed, 1028 insertions(+), 933 deletions(-)

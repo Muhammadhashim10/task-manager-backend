@@ -1,5 +1,6 @@
 
 import jwt from "jsonwebtoken";
+import { getSecret } from "../config/secrets.js";
 
 export const protect = (req, res, next) => {
   const authorization = req.headers.authorization;
@@ -15,7 +16,7 @@ export const protect = (req, res, next) => {
   try {
     const decoded = jwt.verify(
       token,
-      process.env.JWT_SECRET,
+      getSecret("JWT-SECRET"),
       { algorithms: ["HS256"] }
     );
 

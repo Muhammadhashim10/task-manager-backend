@@ -1,9 +1,5 @@
 
-const databaseUnavailableCodes = new Set([
-  "08000",
-  "08003",
-  "08006",
-  "57P01",
+const serviceUnavailableCodes = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
   "ETIMEDOUT",
@@ -33,19 +29,25 @@ export const errorHandler = (error, req, res, next) => {
   } else if (code === "CORS_ORIGIN_NOT_ALLOWED") {
     status = 403;
     message = "Origin not allowed by CORS";
-  } else if (code === "23505") {
+  } else if (code === "COSMOS_CONFLICT") {
     status = 409;
     message = "A resource with these details already exists";
+  } else if (error.statusCode === 409) {
+    status = 409;
+    message = "A resource with these details already exists";
+  } else if (error.statusCode === 412) {
+    status = 409;
+    message = "The resource was changed by another request";
   } else if (
-    ["22P02", "22001", "22007", "22008", "23502", "23503", "23514"].includes(
-      code
-    )
+    error.statusCode === 429 ||
+    error.statusCode >= 500 ||
+    serviceUnavailableCodes.has(code)
   ) {
-    status = 400;
-    message = "Invalid resource data";
-  } else if (databaseUnavailableCodes.has(code)) {
     status = 503;
-    message = "Database is temporarily unavailable";
+    message = "A required service is temporarily unavailable";
+  } else if (error.statusCode === 404) {
+    status = 404;
+    message = "Resource not found";
   }
 
   console.error("API request failed:", {
