@@ -40,7 +40,6 @@ read the existing Key Vault secrets. Set `NODE_ENV=development` locally to use
 secrets. No credentials belong in this repository.
 
 ```powershell
-cd Backend-Cosmos
 npm ci
 npm test
 npm run dev
@@ -101,7 +100,7 @@ does not return configuration values or internal error details.
 
 ## Frontend deployment
 
-In `Frontend/task-manager-frontend`, set
+In the [frontend repository](https://github.com/Muhammadhashim10/task-manager-frontend/tree/cosmos-db-integration), set
 `VITE_API_BASE_URL=https://<your-api-origin>/api` when building. Run
 `npm ci`, `npm run lint`, and `npm run build`; publish the generated `dist`
 directory to the existing Azure Static Web App. Configure the backend
@@ -110,4 +109,6 @@ API URL, never Azure or JWT secrets.
 
 For manual Azure Static Web Apps deployment, use the existing site's
 deployment mechanism and its protected deployment token; do not commit that
-token or add a new CI/CD workflow.
+token or add a new CI/CD workflow. See the
+[frontend repository](https://github.com/Muhammadhashim10/task-manager-frontend/tree/cosmos-db-integration)
+for the React source and deployment workflow.
